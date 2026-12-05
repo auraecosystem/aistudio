@@ -1,3 +1,7 @@
+python3 -m http.server 8765 -d src/ui &
+SERVER_PID=$!
+curl -sSf http://127.0.0.1:8765/index.html | grep -q "aistudio.ipc.v1" && echo "OK: served src/ui/index.html"
+kill "$SERVER_PID"
 PYTHONPATH=. python3 -c '
 from pathlib import Path
 from src.runtime.engine import ModelManifest, SessionRuntime
