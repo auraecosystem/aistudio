@@ -11,18 +11,33 @@ except ImportError:
     sys.exit(2)
 
 
+def _validate_files(validator: jsonschema.Draft202012Validator, paths: list[Path], label: str) -> int:
+    for file_path in paths:
+        payload = json.loads(file_path.read_text(encoding="utf-8"))
+        validator.validate(payload)
+    print(f"OK: {label} verified across {len(paths)} file(s).")
+    return len(paths)
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    schema_path = root / "schemas" / "session.schema.json"
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    jsonschema.Draft202012Validator.check_schema(schema)
+    session_schema_path = root / "schemas" / "session.schema.json"
+    xlsl_schema_path = root / "schemas" / "xlsl_bridge.schema.json"
 
-    xlogs = sorted(root.glob("**/*.xlog"))
-    validator = jsonschema.Draft202012Validator(schema)
-    for xlog in xlogs:
-        data = json.loads(xlog.read_text(encoding="utf-8"))
-        validator.validate(data)
-    print(f"OK: schema valid; verified {len(xlogs)} .xlog artifact(s).")
+    session_schema = json.loads(session_schema_path.read_text(encoding="utf-8"))
+    xlsl_schema = json.loads(xlsl_schema_path.read_text(encoding="utf-8"))
+
+    jsonschema.Draft202012Validator.check_schema(session_schema)
+    jsonschema.Draft202012Validator.check_schema(xlsl_schema)
+
+    session_validator = jsonschema.Draft202012Validator(session_schema)
+    xlsl_validator = jsonschema.Draft202012Validator(xlsl_schema)
+
+    xlog_files = sorted(root.glob("**/*.xlog"))
+    xlsl_files = sorted(root.glob("**/*.xlsl.json"))
+
+    _validate_files(session_validator, xlog_files, ".xlog session traces")
+    _validate_files(xlsl_validator, xlsl_files, ".xlsl.json bridge workbooks")
     return 0
 
 
