@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://auraecosystem.org/schemas/aistudio/xlsl_bridge.schema.json",
+  "title": "AIStudioXLSLBridgeWorkbook",
+  "type": "object",
+  "required": ["format", "xlsl_version", "session_id", "seed", "sheets"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "type": "string", "const": "xlsl_bridge_v1" },
+    "xlsl_version": { "type": "string", "const": "1.0.0" },
+    "session_id": { "type": "string", "pattern": "^[a-z0-9_-]{8,64}$" },
+    "seed": { "type": "integer", "minimum": 0 },
+    "sheets": {
+      "type": "object",
+      "required": ["meta", "trace_cells"],
+      "additionalProperties": false,
+      "properties": {
+        "meta": {
+          "type": "object",
+          "required": ["mode", "protocol", "artifact_sha256", "quantization", "turn_count"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "type": "string", "enum": ["offline_local", "hybrid_verified"] },
+            "protocol": { "type": "string", "const": "Lmlm-protocol/1.0" },
+            "artifact_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "quantization": { "type": "string", "enum": ["fp16", "q8_0", "q4_k_m"] },
+            "turn_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "trace_cells": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["cell", "seq", "role", "content_hash", "formula"],
+            "additionalProperties": false,
+            "properties": {
+              "cell": { "type": "string", "pattern": "^[A-Z]+[0-9]+$" },
+              "seq": { "type": "integer", "minimum": 0 },
+              "role": { "type": "string", "enum": ["system", "user", "assistant", "tool"] },
+              "content_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "formula": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
