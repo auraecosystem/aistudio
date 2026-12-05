@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';" />
+  <title>auraecosystem/aistudio — Local PostMessage Bus</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #2f81f7;
+      --ok: #3fb950;
+      --err: #f85149;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 16px; margin: 0 0 12px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+    label { color: var(--muted); font-size: 12px; }
+    input, select, button {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 6px 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    input[type="text"] { flex: 1; min-width: 180px; }
+    button { cursor: pointer; border-color: var(--accent); }
+    button:hover { background: #1f2937; }
+    .badge-ok { color: var(--ok); }
+    .badge-err { color: var(--err); }
+    pre {
+      margin: 0;
+      padding: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      max-height: 260px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h1>auraecosystem/aistudio — Schema-Validated PostMessage Bus</h1>
+
+  <div class="grid">
+    <section class="card" aria-label="Bus Configuration and Local Dispatch">
+      <div class="row">
+        <label for="originInput">Allowed Origin:</label>
+        <input id="originInput" type="text" />
+        <button id="applyOriginBtn" type="button">Set Origin</button>
+      </div>
+      <div class="row">
+        <label for="roleSelect">Role:</label>
+        <select id="roleSelect">
+          <option value="system">system</option>
+          <option value="user" selected>user</option>
+          <option value="assistant">assistant</option>
+          <option value="tool">tool</option>
+        </select>
+        <input id="payloadInput" type="text" value="local-deterministic-turn" />
+        <button id="sendTurnBtn" type="button">Append Turn</button>
+      </div>
+      <div class="row">
+        <button id="exportXlslBtn" type="button">Emit XLSL Preview</button>
+        <button id="selfTestBtn" type="button">Run Bus Self-Test</button>
+        <span id="statusBadge" class="badge-ok">READY</span>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Validated Session State">
+      <strong>Session State (session.schema.json)</strong>
+      <pre id="stateView"></pre>
+    </section>
+
+    <section class="card" aria-label="Bus Event Log">
+      <strong>IPC Bus Log (Rejected & Accepted Frames)</strong>
+      <pre id="logView"></pre>
+    </section>
+  </div>
+
+  <script>
+    "use strict";
+
+    const BUS_ID = "aistudio.ipc.v1";
+    const PROTOCOL_ID = "Lmlm-protocol/1.0";
+    const HEX64_RE = /^[a-f0-9]{64}$/;
+    const MSG_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+    const SESSION_ID_RE = /^[a-z0-9_-]{8,64}$/;
+    const ROLES = new Set(["system", "user", "assistant", "tool"]);
+    const MODES = new Set(["offline_local", "hybrid_verified"]);
+    const QUANTS = new Set(["fp16", "q8_0", "q4_k_m"]);
+    const KINDS = new Set(["session_sync", "append_turn", "xlsl_export", "ack", "error"]);
+
+    const initialOrigin = window.location.origin && window.location.origin !== "null"
+      ? window.location.origin
+      : "null";
+    let allowedOrigins = new Set([initialOrigin]);
+
+    /** @type {{
+     *   schema_version: "1.0.0",
+     *   session_id: string,
+     *   mode: "offline_local" | "hybrid_verified",
+     *   seed: number,
+     *   model_manifest: { protocol: "Lmlm-protocol/1.0", artifact_sha256: string, quantization: "fp16" | "q8_0" | "q4_k_m" },
+     *   trace: Array<{ seq: number, role: "system" | "user" | "assistant" | "tool", content_hash: string }>
+     * }} */
+    let sessionState = {
+      schema_version: "1.0.0",
+      session_id: "aura_ui_session_01",
+      mode: "offline_local",
+      seed: 42,
+      model_manifest: {
+        protocol: PROTOCOL_ID,
+        artifact_sha256: "0".repeat(64),
+        quantization: "q8_0"
+      },
+      trace: []
+    };
+
+    const logEntries = [];
+
+    const originInput = document.getElementById("originInput");
+    const applyOriginBtn = document.getElementById("applyOriginBtn");
+    const roleSelect = document.getElementById("roleSelect");
+    const payloadInput = document.getElementById("payloadInput");
+    const sendTurnBtn = document.getElementById("sendTurnBtn");
+    const exportXlslBtn = document.getElementById("exportXlslBtn");
+    const selfTestBtn = document.getElementById("selfTestBtn");
+    const statusBadge = document.getElementById("statusBadge");
+    const stateView = document.getElementById("stateView");
+    const logView = document.getElementById("logView");
+
+    originInput.value = initialOrigin;
+
+    function isPlainObject(val) {
+      return typeof val === "object" && val !== null && !Array.isArray(val);
+    }
+
+    function hasExactKeys(obj, requiredKeys) {
+      const keys = Object.keys(obj);
+      if (keys.length !== requiredKeys.length) return false;
+      return requiredKeys.every((k) => Object.prototype.hasOwnProperty.call(obj, k));
+    }
+
+    function appendLog(level, message, detail) {
+      const ts = new Date().toISOString();
+      const line = detail !== undefined
+        ? `[${ts}] [${level}] ${message}: ${JSON.stringify(detail)}`
+        : `[${ts}] [${level}] ${message}`;
+      logEntries.push(line);
+      if (logEntries.length > 100) logEntries.shift();
+      logView.textContent = logEntries.join("\n");
+      statusBadge.textContent = level;
+      statusBadge.className = level === "ERR" ? "badge-err" : "badge-ok";
+    }
+
+    function renderState() {
+      stateView.textContent = JSON.stringify(sessionState, null, 2);
+    }
+
+    function validateSessionPayload(payload) {
+      if (!isPlainObject(payload)) return "payload must be an object";
+      if (!hasExactKeys(payload, ["schema_version", "session_id", "mode", "seed", "model_manifest", "trace"])) {
+        return "payload keys do not match session.schema.json";
+      }
+      if (payload.schema_version !== "1.0.0") return "invalid schema_version";
+      if (typeof payload.session_id !== "string" || !SESSION_ID_RE.test(payload.session_id)) {
+        return "invalid session_id";
+      }
+      if (typeof payload.mode !== "string" || !MODES.has(payload.mode)) {
+        return "invalid mode";
+      }
+      if (!Number.isInteger(payload.seed) || payload.seed < 0) {
+        return "seed must be non-negative integer";
+      }
+      const mm = payload.model_manifest;
+      if (!isPlainObject(mm) || !hasExactKeys(mm, ["protocol", "artifact_sha256", "quantization"])) {
+        return "invalid model_manifest structure";
+      }
+      if (mm.protocol !== PROTOCOL_ID) return "invalid manifest protocol";
+      if (typeof mm.artifact_sha256 !== "string" || !HEX64_RE.test(mm.artifact_sha256)) {
+        return "invalid artifact_sha256";
+      }
+      if (typeof mm.quantization !== "string" || !QUANTS.has(mm.quantization)) {
+        return "invalid quantization";
+      }
+      if (!Array.isArray(payload.trace)) return "trace must be an array";
+      for (let i = 0; i < payload.trace.length; i++) {
+        const item = payload.trace[i];
+        if (!isPlainObject(item) || !hasExactKeys(item, ["seq", "role", "content_hash"])) {
+          return `invalid trace item at index ${i}`;
+        }
+        if (!Number.isInteger(item.seq) || item.seq !== i) {
+          return `trace seq mismatch at index ${i}`;
+        }
+        if (typeof item.role !== "string" || !ROLES.has(item.role)) {
+          return `invalid trace role at index ${i}`;
+        }
+        if (typeof item.content_hash !== "string" || !HEX64_RE.test(item.content_hash)) {
+          return `invalid content_hash at index ${i}`;
+        }
+      }
+      return null;
+    }
+
+    function validateEnvelope(event) {
+      if (!allowedOrigins.has(event.origin)) {
+        return `disallowed origin: ${event.origin}`;
+      }
+      if (!event.source || event.source === window) {
+        return "untrusted or self event.source";
+      }
+      const data = event.data;
+      if (!isPlainObject(data)) return "frame data must be an object";
+      if (!hasExactKeys(data, ["bus", "protocol", "msg_id", "kind", "payload"])) {
+        return "envelope missing required keys or contains extra properties";
+      }
+      if (data.bus !== BUS_ID) return "invalid bus identifier";
+      if (data.protocol !== PROTOCOL_ID) return "invalid protocol version";
+      if (typeof data.msg_id !== "string" || !MSG_ID_RE.test(data.msg_id)) {
+        return "invalid msg_id";
+      }
+      if (typeof data.kind !== "string" || !KINDS.has(data.kind)) {
+        return "invalid message kind";
+      }
+      return null;
+    }
+
+    async function sha256Hex(text) {
+      const encoded = new TextEncoder().encode(text);
+      const buf = await crypto.subtle.digest("SHA-256", encoded);
+      return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function makeEnvelope(kind, msgId, payload) {
+      return {
+        bus: BUS_ID,
+        protocol: PROTOCOL_ID,
+        msg_id: msgId,
+        kind,
+        payload
+      };
+    }
+
+    function sendToSource(targetWin, origin, envelope) {
+      if (!targetWin || origin === "*" || !allowedOrigins.has(origin)) return;
+      targetWin.postMessage(envelope, origin);
+    }
+
+    async function handleValidatedMessage(event) {
+      const envErr = validateEnvelope(event);
+      if (envErr) {
+        appendLog("ERR", "Rejected envelope", { reason: envErr, origin: event.origin });
+        return;
+      }
+
+      const frame = event.data;
+      const sourceWin = event.source;
+      const origin = event.origin;
+
+      if (frame.kind === "session_sync") {
+        const err = validateSessionPayload(frame.payload);
+        if (err) {
+          sendToSource(sourceWin, origin, makeEnvelope("error", frame.msg_id, { code: "SCHEMA_INVALID", detail: err }));
+          appendLog("ERR", "session_sync rejected", { msg_id: frame.msg_id, err });
+          return;
+        }
+        sessionState = frame.payload;
+        renderState();
+        sendToSource(sourceWin, origin, makeEnvelope("ack", frame.msg_id, { synced_turns: sessionState.trace.length }));
+        appendLog("OK", "session_sync accepted", { msg_id: frame.msg_id, turns: sessionState.trace.length });
+        return;
+      }
+
+      if (frame.kind === "append_turn") {
+        const p = frame.payload;
+        if (!isPlainObject(p) || !hasExactKeys(p, ["role", "content"]) || typeof p.content !== "string") {
+          sendToSource(sourceWin, origin, makeEnvelope("error", frame.msg_id, { code: "PAYLOAD_INVALID", detail: "requires {role, content: string}" }));
+          appendLog("ERR", "append_turn rejected", { msg_id: frame.msg_id });
+          return;
+        }
+        if (typeof p.role !== "string" || !ROLES.has(p.role)) {
+          sendToSource(sourceWin, origin, makeEnvelope("error", frame.msg_id, { code: "ROLE_INVALID", detail: "invalid role" }));
+          appendLog("ERR", "append_turn invalid role", { msg_id: frame.msg_id });
+          return;
+        }
+        if (sessionState.mode === "offline_local" && /^https?:\/\//i.test(p.content.trim())) {
+          sendToSource(sourceWin, origin, makeEnvelope("error", frame.msg_id, { code: "OFFLINE_URI_BLOCKED", detail: "http(s) URI blocked in offline_local mode" }));
+          appendLog("ERR", "Blocked network URI in offline_local", { msg_id: frame.msg_id });
+          return;
+        }
+        const digest = await sha256Hex(p.content);
+        const turn = { seq: sessionState.trace.length, role: p.role, content_hash: digest };
+        sessionState.trace.push(turn);
+        renderState();
+        sendToSource(sourceWin, origin, makeEnvelope("ack", frame.msg_id, { turn }));
+        appendLog("OK", "append_turn committed", { msg_id: frame.msg_id, seq: turn.seq });
+        return;
+      }
+
+      if (frame.kind === "xlsl_export") {
+        const cells = sessionState.trace.map((t, idx) => ({
+          cell: `A${idx + 2}`,
+          seq: t.seq,
+          role: t.role,
+          content_hash: t.content_hash,
+          formula: `=SHA256_VERIFY("${t.content_hash}", SEED(${sessionState.seed}), SEQ(${t.seq}))`
+        }));
+        const workbook = {
+          format: "xlsl_bridge_v1",
+          xlsl_version: "1.0.0",
+          session_id: sessionState.session_id,
+          seed: sessionState.seed,
+          sheets: {
+            meta: {
+              mode: sessionState.mode,
+              protocol: sessionState.model_manifest.protocol,
+              artifact_sha256: sessionState.model_manifest.artifact_sha256,
+              quantization: sessionState.model_manifest.quantization,
+              turn_count: cells.length
+            },
+            trace_cells: cells
+          }
+        };
+        sendToSource(sourceWin, origin, makeEnvelope("ack", frame.msg_id, { xlsl_workbook: workbook }));
+        appendLog("OK", "xlsl_export emitted", { msg_id: frame.msg_id, cells: cells.length });
+        return;
+      }
+
+      appendLog("OK", `Received ${frame.kind}`, { msg_id: frame.msg_id });
+    }
+
+    window.addEventListener("message", (event) => {
+      void handleValidatedMessage(event);
+    });
+
+    applyOriginBtn.addEventListener("click", () => {
+      const val = originInput.value.trim();
+      if (!val || val === "*") {
+        appendLog("ERR", "Refused empty or wildcard origin");
+        return;
+      }
+      allowedOrigins = new Set([val]);
+      appendLog("OK", "Updated allowedOrigins", { origin: val });
+    });
+
+    sendTurnBtn.addEventListener("click", async () => {
+      const role = roleSelect.value;
+      const content = payloadInput.value;
+      if (sessionState.mode === "offline_local" && /^https?:\/\//i.test(content.trim())) {
+        appendLog("ERR", "Blocked network URI in offline_local mode");
+        return;
+      }
+      const digest = await sha256Hex(content);
+      sessionState.trace.push({ seq: sessionState.trace.length, role, content_hash: digest });
+      renderState();
+      appendLog("OK", "Appended local turn", { seq: sessionState.trace.length - 1, role });
+    });
+
+    exportXlslBtn.addEventListener("click", () => {
+      const cells = sessionState.trace.map((t, idx) => ({
+        cell: `A${idx + 2}`,
+        seq: t.seq,
+        role: t.role,
+        content_hash: t.content_hash,
+        formula: `=SHA256_VERIFY("${t.content_hash}", SEED(${sessionState.seed}), SEQ(${t.seq}))`
+      }));
+      appendLog("OK", "Generated XLSL cells preview", { count: cells.length, first_cell: cells[0] || null });
+    });
+
+    selfTestBtn.addEventListener("click", () => {
+      const invalidEnv = validateEnvelope({
+        origin: "https://evil.example.invalid",
+        source: null,
+        data: { bus: "wrong" }
+      });
+      const validStateErr = validateSessionPayload(sessionState);
+      if (invalidEnv && validStateErr === null) {
+        appendLog("OK", "Self-test passed: untrusted frame rejected, state valid");
+      } else {
+        appendLog("ERR", "Self-test failed", { invalidEnv, validStateErr });
+      }
+    });
+
+    renderState();
+    appendLog("OK", "Bus initialized", { allowed_origins: Array.from(allowedOrigins) });
+  </script>
+</body>
+</html>
