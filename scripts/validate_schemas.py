@@ -4,6 +4,10 @@ import json
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 try:
     import jsonschema
 except ImportError:
@@ -14,7 +18,7 @@ from src.runtime.xlsl_bridge import verify_xlsl_workbook
 
 
 def main() -> int:
-    root = Path(__file__).resolve().parent.parent
+    root = REPO_ROOT
     session_schema = json.loads((root / "schemas" / "session.schema.json").read_text(encoding="utf-8"))
     xlsl_schema = json.loads((root / "schemas" / "xlsl_bridge.schema.json").read_text(encoding="utf-8"))
 

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://auraecosystem.org/schemas/aistudio/session.schema.json",
+  "title": "AISTUDIOSessionTrace",
+  "type": "object",
+  "required": ["schema_version", "session_id", "mode", "seed", "model_manifest", "trace"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "session_id": { "type": "string", "pattern": "^[a-z0-9_-]{8,64}$" },
+    "mode": { "type": "string", "enum": ["offline_local", "hybrid_verified"] },
+    "seed": { "type": "integer", "minimum": 0 },
+    "model_manifest": {
+      "type": "object",
+      "required": ["protocol", "artifact_sha256", "quantization"],
+      "additionalProperties": false,
+      "properties": {
+        "protocol": { "type": "string", "minLength": 1 },
+        "artifact_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "quantization": { "type": "string", "enum": ["fp16", "q8_0", "q4_k_m"] }
+      }
+    },
+    "trace": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["seq", "role", "content_hash"],
+        "additionalProperties": false,
+        "properties": {
+          "seq": { "type": "integer", "minimum": 0 },
+          "role": { "type": "string", "enum": ["system", "user", "assistant", "tool"] },
+          "content_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    }
+  }
+}
